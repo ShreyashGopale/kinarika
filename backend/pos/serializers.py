@@ -49,10 +49,17 @@ class PaymentSerializer(serializers.ModelSerializer):
         model = Payment
         fields = '__all__'
 
+class OrderCustomerSerializer(serializers.ModelSerializer):
+    """Light customer info embedded in an order (phone shows on receipts)."""
+    class Meta:
+        model = Customer
+        fields = ['id', 'phone_number', 'name']
+
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)
     payment = PaymentSerializer(read_only=True)
-    
+    customer = OrderCustomerSerializer(read_only=True)
+
     class Meta:
         model = Order
         fields = '__all__'

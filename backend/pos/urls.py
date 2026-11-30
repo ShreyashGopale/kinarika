@@ -39,6 +39,7 @@ urlpatterns = [
     path('loyalty/<str:phone>/', views.get_customer_loyalty),
 
     # Customers
+    path('customers/', views.customers_list),
     path('customers/<str:phone>/', views.customer_detail),
 
     # WhatsApp webhook (Meta callback)
