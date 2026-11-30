@@ -511,9 +511,13 @@ def order_detail(request, pk):
 def update_order_item(request, pk, item_pk):
     """Update quantity of a single order-item, or delete it if qty=0."""
     try:
-        oi = OrderItem.objects.get(pk=item_pk, order_id=pk)
+        oi = OrderItem.objects.select_related('order').get(pk=item_pk, order_id=pk)
     except OrderItem.DoesNotExist:
         return Response(status=status.HTTP_404_NOT_FOUND)
+
+    if oi.order.status == 'COMPLETED':
+        return Response({'error': 'Cannot edit a completed order.'},
+                        status=status.HTTP_400_BAD_REQUEST)
 
     new_qty_raw = request.data.get('quantity', oi.quantity)
     try:

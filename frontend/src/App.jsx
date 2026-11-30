@@ -124,6 +124,52 @@ export default function App() {
     setAddItemsOrder(order);
   };
   const [addItemsCart, setAddItemsCart] = useState([]);
+
+  // --- edit existing order items (change quantity / remove) ---
+  const [editOrderId, setEditOrderId] = useState(null);
+
+  const changeOrderItemQty = async (order, item, newQty) => {
+    if (newQty < 1) return;
+    const prev = activeOrders;
+    // update the screen immediately, then save in the background
+    setActiveOrders(list => list.map(o => o.id !== order.id ? o : {
+      ...o,
+      items: (o.items || []).map(i => i.id === item.id ? { ...i, quantity: newQty } : i),
+    }));
+    try {
+      await api.patch(`orders/${order.id}/items/${item.id}/`, { quantity: newQty });
+    } catch (err) {
+      setActiveOrders(prev);
+      alert(getApiError(err, 'Failed to update quantity'));
+    }
+  };
+
+  const removeOrderItem = async (order, item) => {
+    const isLast = (order.items || []).length <= 1;
+    if (isLast) {
+      if (!confirm('This is the last item in the order. Delete the whole order?')) return;
+      try {
+        await api.delete(`orders/${order.id}/`);
+        setEditOrderId(null);
+        await Promise.all([refreshOrders(), refreshTables()]);
+        showToast('Order deleted');
+      } catch (err) { alert(getApiError(err, 'Failed to delete order')); }
+      return;
+    }
+    if (!confirm(`Remove ${item.name_snapshot} from this order?`)) return;
+    const prev = activeOrders;
+    setActiveOrders(list => list.map(o => o.id !== order.id ? o : {
+      ...o,
+      items: (o.items || []).filter(i => i.id !== item.id),
+    }));
+    try {
+      await api.patch(`orders/${order.id}/items/${item.id}/`, { quantity: 0 });
+      showToast('Item removed');
+    } catch (err) {
+      setActiveOrders(prev);
+      alert(getApiError(err, 'Failed to remove item'));
+    }
+  };
   const [addItemsSearch, setAddItemsSearch] = useState('');
   const [addItemsVegOnly, setAddItemsVegOnly] = useState(false);
 
@@ -1184,15 +1230,37 @@ export default function App() {
                   </div>
                   <div className="order-card__items">
                     {order.items?.map(item => (
-                      <div key={item.id} className="order-card__item">
-                        <span>{item.quantity}× {item.name_snapshot}{item.is_loyalty_eligible ? ' ⭐' : ''}</span>
-                        <span className="fw-700">₹{(parseFloat(item.price_snapshot) * item.quantity).toFixed(0)}</span>
-                      </div>
+                      editOrderId === order.id ? (
+                        <div key={item.id} className="order-card__item" style={{ alignItems: 'center', gap: '.5rem' }}>
+                          <span style={{ flex: 1 }}>{item.name_snapshot}{item.is_loyalty_eligible ? ' ⭐' : ''}</span>
+                          <span className="flex items-center gap-sm">
+                            <button className="btn btn--sm btn--outline" onClick={() => changeOrderItemQty(order, item, item.quantity - 1)} disabled={item.quantity <= 1} aria-label="Decrease quantity">
+                              <Minus size={12}/>
+                            </button>
+                            <span className="fw-700" style={{ minWidth: '1.2rem', textAlign: 'center' }}>{item.quantity}</span>
+                            <button className="btn btn--sm btn--outline" onClick={() => changeOrderItemQty(order, item, item.quantity + 1)} aria-label="Increase quantity">
+                              <Plus size={12}/>
+                            </button>
+                            <button className="btn btn--sm btn--danger" onClick={() => removeOrderItem(order, item)} aria-label="Remove item">
+                              <Trash2 size={12}/>
+                            </button>
+                          </span>
+                        </div>
+                      ) : (
+                        <div key={item.id} className="order-card__item">
+                          <span>{item.quantity}× {item.name_snapshot}{item.is_loyalty_eligible ? ' ⭐' : ''}</span>
+                          <span className="fw-700">₹{(parseFloat(item.price_snapshot) * item.quantity).toFixed(0)}</span>
+                        </div>
+                      )
                     ))}
                   </div>
-                  <div className="flex items-center justify-between" style={{ borderTop: '1px solid var(--border)', paddingTop: '.6rem' }}>
+                  <div className="flex items-center justify-between" style={{ borderTop: '1px solid var(--border)', paddingTop: '.6rem', flexWrap: 'wrap', gap: '.5rem' }}>
                     <span className="fw-900" style={{ color: 'var(--primary)', fontSize: '1.1rem' }}>₹{subtotal.toFixed(0)}</span>
-                  <div className="flex gap-sm">
+                  <div className="flex gap-sm" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    <button className={`btn btn--sm ${editOrderId === order.id ? 'btn--success' : 'btn--outline'}`}
+                      onClick={() => setEditOrderId(editOrderId === order.id ? null : order.id)}>
+                      {editOrderId === order.id ? <><Check size={14}/> Done</> : <><Edit2 size={14}/> Edit</>}
+                    </button>
                     <button className="btn btn--info btn--sm" onClick={() => openAddItemsToOrder(order)}>
                       <Plus size={14}/> Add Items
                     </button>
