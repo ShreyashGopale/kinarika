@@ -6,7 +6,7 @@ import {
   Plus, Minus, Search, X, Check, LogOut, Trash2, RefreshCw,
   Ticket, CreditCard, Banknote, Smartphone, ClipboardList,
   ToggleLeft, ToggleRight, ArrowLeft, Clock, Phone, Gift,
-  Receipt, Printer, Eye, Edit2, MessageCircle, Bluetooth, Settings,
+  Receipt, Printer, Eye, Edit2, MessageCircle, Settings,
   Users
 } from 'lucide-react';
 
@@ -107,6 +107,7 @@ export default function App() {
   const [historyQ, setHistoryQ] = useState('');
   const debouncedHistoryQ = useDebounce(historyQ, 350);
   const historyReq = useRef(0);
+  const printerRef = useRef(null); // Bluetooth printer chosen earlier in this session
   const [billingDiscount, setBillingDiscount] = useState('0');
   const [billingMethod, setBillingMethod] = useState('CASH');
   const [billingPhone, setBillingPhone] = useState('');
@@ -1509,17 +1510,28 @@ export default function App() {
   const printBluetooth = async (order) => {
     try {
       if (!navigator.bluetooth) {
-        alert("Web Bluetooth API is not supported in this browser. Please use Chrome on Android or Desktop.");
+        alert('Bluetooth printing is not supported in this browser.\n\nPlease open the app in Chrome on Android or on a computer (iPhone/iPad browsers cannot connect to Bluetooth printers).');
         return;
       }
-      
-      const device = await navigator.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: ['000018f0-0000-1000-8000-00805f9b34fb'] // Common thermal printer service
-      });
-      
-      showToast('Connecting to ' + device.name + '...');
-      const server = await device.gatt.connect();
+      if (navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability())) {
+        alert('Bluetooth is turned off or not available on this device.\n\nTurn Bluetooth on in your device settings, pair your printer, then tap Print again.');
+        return;
+      }
+
+      // Reuse the printer chosen earlier; otherwise the browser shows its
+      // list of nearby Bluetooth devices to pick from.
+      let device = printerRef.current;
+      if (!device) {
+        showToast('Choose your Bluetooth printer…');
+        device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: ['000018f0-0000-1000-8000-00805f9b34fb'] // Common thermal printer service
+        });
+        printerRef.current = device;
+      }
+
+      showToast('Connecting to ' + (device.name || 'printer') + '...');
+      const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
       const service = await server.getPrimaryService('000018f0-0000-1000-8000-00805f9b34fb');
       const characteristic = await service.getCharacteristic('00002af1-0000-1000-8000-00805f9b34fb');
       
@@ -1558,7 +1570,15 @@ export default function App() {
       device.gatt.disconnect();
     } catch (err) {
       console.error(err);
-      alert("Bluetooth printing failed: " + err.message);
+      printerRef.current = null; // forget it so the device list opens next time
+      const msg = (err && err.message) || '';
+      if (err && err.name === 'NotFoundError' && /cancel|chooser/i.test(msg)) {
+        alert('No Bluetooth printer was selected.\n\nTurn on Bluetooth, switch on your printer and pair it in your device settings, then tap Print and choose it from the list.');
+      } else if (err && err.name === 'NotFoundError') {
+        alert('The selected device is not a supported receipt printer.\n\nTap Print again and choose your thermal printer from the list.');
+      } else {
+        alert('Could not connect to the printer.\n\nMake sure Bluetooth is on, the printer is switched on, paired and nearby, then tap Print again.\n\n(' + (msg || 'unknown error') + ')');
+      }
     }
   };
 
@@ -1606,10 +1626,8 @@ export default function App() {
           <p className="text-center text-xs text-muted">Thank you! Visit again.</p>
           <div className="flex gap-sm mt-2">
             <button className="btn btn--outline flex-1" onClick={() => setReceiptOrder(null)}>Close</button>
-            <button className="btn btn--primary flex-1" onClick={() => window.print()}><Printer size={14}/> Print</button>
-            <button className="btn btn--info flex-1" onClick={() => printBluetooth(receiptOrder)} title="Bluetooth Print">
-              <Bluetooth size={14}/> BLE
-            </button>
+            <button className="btn btn--primary flex-1" onClick={() => printBluetooth(receiptOrder)} title="Print on Bluetooth printer"><Printer size={14}/> Print</button>
+            <button className="btn btn--outline flex-1" onClick={() => window.print()} title="Save as PDF / system print"><Receipt size={14}/> PDF</button>
           </div>
           <button className="btn btn--success btn--full mt-1" onClick={() => sendWhatsAppBill(receiptOrder)}>
             <MessageCircle size={14}/> Send via WhatsApp
