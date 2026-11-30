@@ -16,6 +16,26 @@ export default function CustomersPage() {
   const [loyaltyOpen, setLoyaltyOpen] = useState(false);
   const [typeFilter, setTypeFilter] = useState('all');   // all | veg | non-veg
   const [actionFilter, setActionFilter] = useState('all'); // all | earned | redeemed
+  const [customers, setCustomers] = useState([]);
+  const [listLoading, setListLoading] = useState(true);
+
+  // Load every saved customer once so entered numbers are visible
+  useEffect(() => {
+    let alive = true;
+    api.get('customers/')
+      .then(r => { if (alive) setCustomers(Array.isArray(r.data) ? r.data : []); })
+      .catch(() => {})
+      .finally(() => { if (alive) setListLoading(false); });
+    return () => { alive = false; };
+  }, []);
+
+  const shownCustomers = customers.filter(c => (c.phone_number || '').includes(phone));
+  const pts = (c, kind) => {
+    const l = c.loyalty || {};
+    return kind === 'veg'
+      ? (l.free_veg_balance || 0) * 10 + (l.veg_paid_count || 0)
+      : (l.free_nonveg_balance || 0) * 10 + (l.nonveg_paid_count || 0);
+  };
 
   const runSearch = async (p) => {
     const num = (p || '').trim();
@@ -108,10 +128,29 @@ export default function CustomersPage() {
         {error && <p className="text-xs" style={{ color: 'var(--danger)', textAlign: 'center' }}>{error}</p>}
 
         {/* empty state – nothing shown until searched */}
-        {!searched && !loading && (
+        {!searched && !loading && shownCustomers.length > 0 && (
+          <>
+            <p className="text-xs text-muted mb-1">
+              {phone ? `Matching customers (${shownCustomers.length})` : `Saved customers (${shownCustomers.length})`}
+            </p>
+            <div className="flex-col gap-sm">
+              {shownCustomers.map(cu => (
+                <button key={cu.id} style={S.listRow} onClick={() => setPhone(cu.phone_number)}>
+                  <span className="fw-700">{cu.phone_number}{cu.name ? ` · ${cu.name}` : ''}</span>
+                  <span className="text-xs">
+                    <span style={{ color: 'var(--success)' }}>Veg {pts(cu, 'veg')}</span>
+                    {' · '}
+                    <span style={{ color: 'var(--danger)' }}>Non-Veg {pts(cu, 'nonveg')}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        {!searched && !loading && shownCustomers.length === 0 && (
           <div className="empty-state">
             <Users size={40} style={{ opacity: .2, marginBottom: '.5rem' }} />
-            <p>Enter a customer's mobile number</p>
+            <p>{listLoading ? 'Loading customers…' : (phone ? 'No saved customer matches this number' : "No customers yet — numbers entered while billing will appear here")}</p>
           </div>
         )}
 
@@ -291,6 +330,7 @@ export default function CustomersPage() {
 
 const S = {
   secIconWrap: { width: '2.2rem', height: '2.2rem', borderRadius: 'var(--r-xl)', background: '#eff6ff', color: 'var(--info)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  listRow: { display: 'flex', flexDirection: 'column', gap: '2px', width: '100%', textAlign: 'left', background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 'var(--r-xl)', padding: '.65rem .8rem', cursor: 'pointer', color: 'var(--text-main)' },
   clearBtn: { position: 'absolute', right: '.6rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: 'var(--text-light)', cursor: 'pointer' },
   profileCard: { background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 'var(--r-2xl)', padding: '1rem', marginBottom: '1rem', boxShadow: 'var(--shadow-sm)' },
   customerName: { fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)', margin: 0 },

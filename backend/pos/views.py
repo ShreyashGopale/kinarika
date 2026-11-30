@@ -1,11 +1,12 @@
 import json
+import re
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework import status
 from django.contrib.auth import authenticate, login, logout
 from django.db import transaction
-from django.db.models import Sum, Count
+from django.db.models import Sum, Count, Q
 from django.db import models
 from django.http import HttpResponse
 from django.utils import timezone
@@ -21,6 +22,14 @@ from .serializers import (
     OrderSerializer, CustomerSerializer, PaymentSerializer
 )
 from .whatsapp import send_whatsapp, get_verify_token
+
+# Indian mobile numbers: exactly 10 digits, starting with 6-9.
+PHONE_RE = re.compile(r'^[6-9]\d{9}$')
+PHONE_ERROR = 'Enter a valid 10-digit mobile number.'
+
+
+def is_valid_phone(value):
+    return bool(PHONE_RE.fullmatch((value or '').strip()))
 
 
 # ============================================================
@@ -329,6 +338,10 @@ def delete_menu_item(request, pk):
 @api_view(['POST'])
 def create_order(request):
     """Create a new dine-in or token order, optionally with items in a single atomic transaction."""
+    phone_in = str(request.data.get('phone_number') or '').strip()
+    if phone_in and not is_valid_phone(phone_in):
+        return Response({'error': PHONE_ERROR}, status=status.HTTP_400_BAD_REQUEST)
+
     with transaction.atomic():
         order_type = request.data.get('order_type', 'dine-in')
         table_name = request.data.get('table_name', None)
@@ -557,14 +570,26 @@ def active_orders(request):
 
 @api_view(['GET'])
 def completed_orders(request):
-    """Completed orders for today (bill history)."""
-    today = timezone.now().date()
+    """Completed orders (bill history).
+
+    Without ``?q=`` returns today's bills. With ``?q=`` it searches ALL
+    completed bills by customer mobile number, dish name or order number.
+    """
+    q = (request.GET.get('q') or '').strip()
+    if q:
+        orders = Order.objects.filter(status='COMPLETED').filter(
+            Q(customer__phone_number__icontains=q)
+            | Q(items__name_snapshot__icontains=q)
+            | Q(order_number__icontains=q)
+        ).distinct()
+    else:
+        today = timezone.now().date()
+        orders = Order.objects.filter(status='COMPLETED', completed_at__date=today)
     orders = (
-        Order.objects
-        .filter(status='COMPLETED', completed_at__date=today)
+        orders
         .select_related('customer', 'payment')
         .prefetch_related('items__menu_item')
-        .order_by('-completed_at')
+        .order_by('-completed_at')[:100]
     )
     return Response(OrderSerializer(orders, many=True).data)
 
@@ -589,6 +614,16 @@ def get_customer_loyalty(request, phone):
         'free_veg_balance': loyalty.free_veg_balance,
         'free_nonveg_balance': loyalty.free_nonveg_balance,
     })
+
+
+@api_view(['GET'])
+def customers_list(request):
+    """All saved customers (newest first), optionally filtered by ?q=<digits>."""
+    q = (request.GET.get('q') or '').strip()
+    qs = Customer.objects.select_related('loyalty').order_by('-id')
+    if q:
+        qs = qs.filter(phone_number__icontains=q)
+    return Response(CustomerSerializer(qs[:200], many=True).data)
 
 
 @api_view(['GET'])
@@ -693,6 +728,8 @@ def build_receipt_text(order, loyalty=None):
     lines.append(f'Type: {order.order_type}')
     if order.table_name:
         lines.append(f'Table: {order.table_name}')
+    if order.customer:
+        lines.append(f'Customer: {order.customer.phone_number}')
     lines.append('-' * 32)
     for item in order.items.select_related('menu_item').all():
         amount = float(item.price_snapshot) * item.quantity
@@ -746,6 +783,8 @@ def complete_bill(request, pk):
     # Optional customer phone – create/lookup up front so the transaction
     # only needs to link it.
     phone_number = (request.data.get('phone_number') or '').strip()
+    if phone_number and not is_valid_phone(phone_number):
+        return Response({'error': PHONE_ERROR}, status=status.HTTP_400_BAD_REQUEST)
     customer = None
     if phone_number:
         customer, _ = Customer.objects.get_or_create(phone_number=phone_number)
@@ -972,6 +1011,8 @@ def send_order_whatsapp(request, pk):
                         status=status.HTTP_404_NOT_FOUND)
 
     phone = (request.data.get('phone') or '').strip()
+    if phone and not is_valid_phone(phone):
+        return Response({'error': PHONE_ERROR}, status=status.HTTP_400_BAD_REQUEST)
     if not phone and order.customer:
         phone = order.customer.phone_number
     if not phone:
@@ -1220,9 +1261,11 @@ def attach_whatsapp_customer(request, pk):
     except Order.DoesNotExist:
         return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
 
-    phone = request.data.get('phone')
+    phone = (request.data.get('phone') or '').strip()
     if not phone:
         return Response({'error': 'Phone number required'}, status=status.HTTP_400_BAD_REQUEST)
+    if not is_valid_phone(phone):
+        return Response({'error': PHONE_ERROR}, status=status.HTTP_400_BAD_REQUEST)
 
     # If already has this customer, do nothing
     if order.customer and order.customer.phone_number == phone:

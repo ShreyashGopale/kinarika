@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useDebounce } from './useDebounce';
 import api from './api';
 import {
@@ -104,6 +104,9 @@ export default function App() {
   const [billingOrder, setBillingOrder] = useState(null);
   const [receiptOrder, setReceiptOrder] = useState(null);
   const [completedOrders, setCompletedOrders] = useState([]);
+  const [historyQ, setHistoryQ] = useState('');
+  const debouncedHistoryQ = useDebounce(historyQ, 350);
+  const historyReq = useRef(0);
   const [billingDiscount, setBillingDiscount] = useState('0');
   const [billingMethod, setBillingMethod] = useState('CASH');
   const [billingPhone, setBillingPhone] = useState('');
@@ -139,7 +142,7 @@ export default function App() {
   const submitAddItemsToOrder = async () => {
     if (!addItemsOrder || addItemsCart.length === 0) return;
     try {
-      await api.post(`orders/${addItemsOrder.id}/add-items/`, { items: addItemsCart.map(c => ({ menu_item_id: c.id, quantity: c.qty })) });
+      await api.post(`orders/${addItemsOrder.id}/items/`, { items: addItemsCart.map(c => ({ menu_item_id: c.id, quantity: c.qty })) });
       setAddItemsOrder(null);
       setAddItemsCart([]);
       await Promise.all([refreshOrders(), refreshTables()]);
@@ -258,7 +261,13 @@ export default function App() {
       window.removeEventListener('focus', sync);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [loggedIn, tab]);
+  }, [loggedIn, tab, debouncedHistoryQ]);
+
+  // ── Re-run the History search whenever the (debounced) query changes
+  useEffect(() => {
+    if (loggedIn && tab === 'history') loadHistory();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedHistoryQ]);
 
   // ── Auto-lookup loyalty when the billing phone is complete ──
   // Keeps the FREETHALI coupon's available-points display live.
@@ -633,8 +642,8 @@ export default function App() {
       alert('No loyalty-eligible (⭐) dishes in this bill.');
       return;
     }
-    if (!billingPhone.trim()) {
-      alert('Enter the customer phone number to use FREETHALI.');
+    if (!/^[6-9]\d{9}$/.test(billingPhone.trim())) {
+      alert('Enter a valid 10-digit customer mobile number to use FREETHALI.');
       return;
     }
     setCouponCode('FREETHALI');
@@ -646,7 +655,7 @@ export default function App() {
   };
 
   const lookupLoyalty = async () => {
-    if (!billingPhone || billingPhone.length < 10) return;
+    if (!/^[6-9]\d{9}$/.test(billingPhone)) { showToast('Enter a valid 10-digit number'); return; }
     try {
       const res = await api.get(`loyalty/${billingPhone}/`);
       setBillingLoyalty(res.data);
@@ -659,6 +668,10 @@ export default function App() {
 
   const completeBill = async () => {
     if (!billingOrder) return;
+    if (billingPhone.trim() && !/^[6-9]\d{9}$/.test(billingPhone.trim())) {
+      alert('Enter a valid 10-digit mobile number (or leave it empty).');
+      return;
+    }
     try {
       const couponApplied = couponCode.trim().toUpperCase() === 'FREETHALI';
       const res = await api.post(`billing/${billingOrder.id}/complete/`, {
@@ -688,12 +701,17 @@ export default function App() {
 
   // ── History ────────────────────────────────────────────────
   const loadHistory = async () => {
-    const cached = cacheGet('completed_orders_today', 60 * 1000);
-    if (cached && completedOrders.length === 0) setCompletedOrders(cached);
+    const q = (debouncedHistoryQ || '').trim();
+    if (!q) {
+      const cached = cacheGet('completed_orders_today', 60 * 1000);
+      if (cached && completedOrders.length === 0) setCompletedOrders(cached);
+    }
+    const reqId = ++historyReq.current;
     try {
-      const res = await api.get('orders/completed/');
+      const res = await api.get('orders/completed/', q ? { params: { q } } : undefined);
+      if (reqId !== historyReq.current) return; // a newer search is in flight
       setCompletedOrders(res.data);
-      cacheSet('completed_orders_today', res.data);
+      if (!q) cacheSet('completed_orders_today', res.data);
     } catch (err) { console.error(err); }
   };
 
@@ -1275,10 +1293,16 @@ export default function App() {
           <div style={{ background: 'var(--info-light)', border: '1px solid var(--info-border)', borderRadius: 'var(--r-xl)', padding: '.75rem', marginBottom: '.75rem' }}>
             <p className="text-xs fw-700 mb-1" style={{ color: 'var(--info)' }}><Gift size={13} style={{ verticalAlign: 'middle' }}/> Loyalty (Optional)</p>
             <div className="flex gap-sm items-center">
-              <input className="input" placeholder="Phone number" value={billingPhone}
-                onChange={e => setBillingPhone(e.target.value)} style={{ flex: 1 }} />
-              <button className="btn btn--info btn--sm" onClick={lookupLoyalty} disabled={billingPhone.length < 10}><Search size={14}/></button>
+              <input className="input" placeholder="10-digit mobile number" value={billingPhone}
+                inputMode="numeric" maxLength={10}
+                onChange={e => setBillingPhone(e.target.value.replace(/\D/g, ''))} style={{ flex: 1 }} />
+              <button className="btn btn--info btn--sm" onClick={lookupLoyalty} disabled={billingPhone.length !== 10}><Search size={14}/></button>
             </div>
+            {billingPhone && !/^[6-9]\d{9}$/.test(billingPhone) && (
+              <p className="text-xs" style={{ color: 'var(--danger)', marginTop: '.35rem' }}>
+                {billingPhone.length < 10 ? `Enter 10 digits (${billingPhone.length}/10)` : 'Mobile number must start with 6, 7, 8 or 9'}
+              </p>
+            )}
             {billingLoyalty && (
               <div style={{ marginTop: '.5rem', fontSize: '.8rem' }}>
                 {/* Free-thali steppers – hidden once the coupon drives redemption */}
@@ -1347,7 +1371,8 @@ export default function App() {
 
           <div className="flex gap-sm">
             <button className="btn btn--outline flex-1" onClick={() => setBillingOrder(null)}>Cancel</button>
-            <button className="btn btn--primary flex-1" onClick={completeBill}>
+            <button className="btn btn--primary flex-1" onClick={completeBill}
+              disabled={!!billingPhone && !/^[6-9]\d{9}$/.test(billingPhone)}>
               <Check size={16}/> Complete
             </button>
           </div>
@@ -1362,8 +1387,13 @@ export default function App() {
   const sendWhatsAppBill = async (order) => {
     let phone = order.customer?.phone_number;
     if (!phone) {
-      phone = prompt("No customer linked. Enter phone number to send WhatsApp bill:");
+      phone = prompt("No customer linked. Enter 10-digit mobile number to send WhatsApp bill:");
       if (!phone) return;
+      phone = phone.trim();
+      if (!/^[6-9]\d{9}$/.test(phone)) {
+        alert('Enter a valid 10-digit mobile number.');
+        return;
+      }
     }
     try {
       // Attach the customer (grants loyalty points if the order was
@@ -1388,6 +1418,7 @@ export default function App() {
   const sendWhatsAppFallback = (order, phone) => {
     let text = `*Hotel Kinarika*\n\n`;
     text += `Order: ${order.order_number}\n`;
+    if (order.customer?.phone_number) text += `Customer: ${order.customer.phone_number}\n`;
     text += `------------------------\n`;
     (order.items || []).forEach(i => {
       const star = i.is_loyalty_eligible ? ' ⭐' : '';
@@ -1426,26 +1457,27 @@ export default function App() {
       
       // ESC/POS formatting
       const encoder = new TextEncoder();
-      let receiptText = '\\x1B\\x40'; // Initialize
-      receiptText += '\\x1B\\x61\\x01'; // Center align
-      receiptText += 'HOTEL KINARIKA\\nVeg & Non-Veg\\n';
-      receiptText += '-'.repeat(printerWidth) + '\\n';
-      receiptText += '\\x1B\\x61\\x00'; // Left align
-      receiptText += `Order: ${order.order_number}\\n`;
-      receiptText += '-'.repeat(printerWidth) + '\\n';
+      let receiptText = '\x1B\x40'; // Initialize
+      receiptText += '\x1B\x61\x01'; // Center align
+      receiptText += 'HOTEL KINARIKA\nVeg & Non-Veg\n';
+      receiptText += '-'.repeat(printerWidth) + '\n';
+      receiptText += '\x1B\x61\x00'; // Left align
+      receiptText += `Order: ${order.order_number}\n`;
+      if (order.customer?.phone_number) receiptText += `Customer: ${order.customer.phone_number}\n`;
+      receiptText += '-'.repeat(printerWidth) + '\n';
       
       (order.items || []).forEach(i => {
         let line = `${i.quantity}x ${i.name_snapshot}`;
         let price = `Rs${(parseFloat(i.price_snapshot) * i.quantity).toFixed(0)}`;
         let spaces = printerWidth - (line.length + price.length);
         if (spaces < 1) spaces = 1;
-        receiptText += line + ' '.repeat(spaces) + price + '\\n';
+        receiptText += line + ' '.repeat(spaces) + price + '\n';
       });
       
-      receiptText += '-'.repeat(printerWidth) + '\\n';
-      receiptText += `TOTAL: Rs${parseFloat(order.final_total).toFixed(0)}\\n`;
-      receiptText += '\\x1B\\x61\\x01'; // Center align
-      receiptText += 'Thank you! Visit again.\\n\\n\\n';
+      receiptText += '-'.repeat(printerWidth) + '\n';
+      receiptText += `TOTAL: Rs${parseFloat(order.final_total).toFixed(0)}\n`;
+      receiptText += '\x1B\x61\x01'; // Center align
+      receiptText += 'Thank you! Visit again.\n\n\n';
       
       // Send chunks of 512 bytes (standard for BLE thermal printers)
       const data = encoder.encode(receiptText);
@@ -1486,6 +1518,7 @@ export default function App() {
             <p style={{ borderBottom: '1px dashed var(--border-dark)', margin: '.5rem 0' }}></p>
             <p className="fw-700">{receiptOrder.order_number} · {receiptOrder.order_type}</p>
             {receiptOrder.table_name && <p className="text-xs">{receiptOrder.table_name}</p>}
+            {receiptOrder.customer?.phone_number && <p className="text-xs">Customer: {receiptOrder.customer.phone_number}</p>}
             <p style={{ borderBottom: '1px dashed var(--border-dark)', margin: '.5rem 0' }}></p>
           </div>
           {items.map(i => (
@@ -1528,12 +1561,29 @@ export default function App() {
           <h1>Bill History</h1>
           <button className="btn btn--icon" onClick={loadHistory}><RefreshCw size={16}/></button>
         </div>
-        <p className="text-xs text-muted mt-1">Today's completed orders</p>
+        <p className="text-xs text-muted mt-1">
+          {debouncedHistoryQ.trim() ? 'Search results (all dates)' : "Today's completed orders"}
+        </p>
+        <div className="search-wrap mt-1">
+          <Search className="search-wrap__icon" size={17} />
+          <input
+            className="input"
+            placeholder="Search mobile number, dish or order no…"
+            value={historyQ}
+            onChange={e => setHistoryQ(e.target.value)}
+          />
+          {historyQ && (
+            <button
+              style={{ position: 'absolute', right: '.6rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: 'var(--text-light)', cursor: 'pointer' }}
+              onClick={() => setHistoryQ('')}
+            ><X size={15} /></button>
+          )}
+        </div>
       </div>
       <div className="page__scroll">
         <div className="flex-col gap-md">
           {completedOrders.length === 0 ? (
-            <div className="empty-state"><Clock size={40} style={{ opacity: .2, marginBottom: '.5rem' }}/><p>No completed orders today</p></div>
+            <div className="empty-state"><Clock size={40} style={{ opacity: .2, marginBottom: '.5rem' }}/><p>{debouncedHistoryQ.trim() ? 'No matching orders found' : 'No completed orders today'}</p></div>
           ) : (
             completedOrders.map(order => {
               const total = parseFloat(order.final_total) || 0;
@@ -1543,6 +1593,13 @@ export default function App() {
                     <div>
                       <span className="fw-700">{order.order_number}</span>
                       {order.table_name && <span className="text-xs text-muted" style={{ marginLeft: '.4rem' }}>· {order.table_name}</span>}
+                      {(order.customer?.phone_number || (debouncedHistoryQ.trim() && order.completed_at)) && (
+                        <p className="text-xs text-muted">
+                          {order.customer?.phone_number && <>📱 {order.customer.phone_number}</>}
+                          {order.customer?.phone_number && debouncedHistoryQ.trim() && order.completed_at && ' · '}
+                          {debouncedHistoryQ.trim() && order.completed_at && new Date(order.completed_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                        </p>
+                      )}
                     </div>
                     <span className="fw-900" style={{ color: 'var(--success)' }}>₹{total.toFixed(0)}</span>
                   </div>
