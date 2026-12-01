@@ -364,7 +364,6 @@ export default function App() {
       if (catR.status === 'fulfilled' && catR.value?.data) {
         setCategories(catR.value.data);
         cacheSet('categories', catR.value.data);
-        setActiveCat(prev => prev || (catR.value.data[0]?.name || ''));
       }
       if (itemR.status === 'fulfilled' && itemR.value?.data) {
         setMenuItems(itemR.value.data);
@@ -396,7 +395,6 @@ export default function App() {
       if (catR.status === 'fulfilled' && catR.value?.data) {
         setCategories(catR.value.data);
         cacheSet('categories', catR.value.data);
-        setActiveCat(prev => prev || (catR.value.data[0]?.name || ''));
       }
       if (itemR.status === 'fulfilled' && itemR.value?.data) {
         setMenuItems(itemR.value.data);
