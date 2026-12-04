@@ -1544,9 +1544,12 @@ export default function App() {
       const dots = printerWidth >= 48 ? 576 : 384;
       const data = buildReceiptBytes(order, dots);
 
-      // Send in small chunks; wait for each one so the printer is not overrun.
+      // Send in small pieces and wait for each one. A single Bluetooth write can
+      // carry only (MTU - 3) bytes (244 on many printers, as little as 20 on
+      // others); anything larger is silently cut off, which is what dropped the
+      // middle of the receipt before. 128 stays safely under that limit.
       const canWrite = characteristic.properties && characteristic.properties.write;
-      const chunkSize = 180;
+      const chunkSize = 128;
       for (let i = 0; i < data.length; i += chunkSize) {
         const slice = data.slice(i, i + chunkSize);
         if (canWrite) {
