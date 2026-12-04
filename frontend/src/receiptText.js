@@ -3,7 +3,7 @@
 // follows the on-screen receipt (ReceiptModal in App.jsx):
 //
 //   title, address, order no. + date, table, customer,
-//   Order-Items / Price list, subtotal, discount, TOTAL, paid via, thank-you.
+//   Order-Items / Price list, discount (if any), Total, paid via, thank-you.
 //
 // Printers cannot print ₹ in text mode, so prices are plain numbers.
 
@@ -105,11 +105,8 @@ export function buildReceiptText(order, width = 32) {
   dash();
 
   // ── totals ──
-  line(cols('Subtotal', num(order.original_subtotal)));
   if (discP > 0) line(cols(`Discount (${discP}%)`, '-' + num(order.discount_amount)));
-  bold(true); size(0x01);                           // tall + bold, same width as normal text
-  line(cols('TOTAL', num(order.final_total)));
-  size(0); bold(false);
+  line(cols('Total', num(order.final_total)));      // one total line, normal size
 
   // ── footer ──
   align(1);
