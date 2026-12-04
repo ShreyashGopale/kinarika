@@ -1551,7 +1551,7 @@ export default function App() {
       
       // Two columns: item name on the left (wrapped to a fixed width) and the
       // price right-aligned on the same line.
-      const PRICE_W = 7;                                   // fits "Rs12345"
+      const PRICE_W = 6;                                   // fits a 5-digit amount
       const NAME_W = printerWidth - PRICE_W - 1;           // 1 space gap
       const cols = (left, right) => left.padEnd(NAME_W).slice(0, NAME_W) + ' ' + right.padStart(PRICE_W);
       const wrapName = (text) => {
@@ -1577,14 +1577,14 @@ export default function App() {
       receiptText += '-'.repeat(printerWidth) + '\n';
       (order.items || []).forEach(i => {
         const lines = wrapName(`${i.quantity}x ${i.name_snapshot}`);
-        const price = `Rs${(parseFloat(i.price_snapshot) * i.quantity).toFixed(0)}`;
+        const price = `${(parseFloat(i.price_snapshot) * i.quantity).toFixed(0)}`;
         lines.forEach((l, idx) => {
           receiptText += (idx === 0 ? cols(l, price) : l) + '\n';
         });
       });
 
       receiptText += '-'.repeat(printerWidth) + '\n';
-      receiptText += cols('TOTAL:', `Rs${parseFloat(order.final_total).toFixed(0)}`) + '\n';
+      receiptText += cols('TOTAL:', `${parseFloat(order.final_total).toFixed(0)}`) + '\n';
       receiptText += '\x1B\x61\x01'; // Center align
       receiptText += 'Thank you! Visit again.\n\n\n';
       
