@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { buildReceiptBytes } from './receiptImage';
 import { useDebounce } from './useDebounce';
 import api from './api';
 import {
@@ -1538,63 +1539,25 @@ export default function App() {
       const service = await server.getPrimaryService('000018f0-0000-1000-8000-00805f9b34fb');
       const characteristic = await service.getCharacteristic('00002af1-0000-1000-8000-00805f9b34fb');
       
-      // ESC/POS formatting
-      const encoder = new TextEncoder();
-      let receiptText = '\x1B\x40'; // Initialize
-      receiptText += '\x1B\x61\x01'; // Center align
-      receiptText += 'HOTEL KINARIKA\nVeg & Non-Veg\n';
-      receiptText += '-'.repeat(printerWidth) + '\n';
-      receiptText += '\x1B\x61\x00'; // Left align
-      receiptText += `Order: ${order.order_number}\n`;
-      if (order.customer?.phone_number) receiptText += `Customer: ${order.customer.phone_number}\n`;
-      receiptText += '-'.repeat(printerWidth) + '\n';
-      
-      // Two columns: item name on the left (wrapped to a fixed width) and the
-      // price right-aligned on the same line.
-      const PRICE_W = 6;                                   // fits a 5-digit amount
-      const NAME_W = printerWidth - PRICE_W - 1;           // 1 space gap
-      const cols = (left, right) => left.padEnd(NAME_W).slice(0, NAME_W) + ' ' + right.padStart(PRICE_W);
-      const wrapName = (text) => {
-        const out = [];
-        let cur = '';
-        const push = () => { if (cur) { out.push(cur); cur = ''; } };
-        const limit = () => (out.length === 0 ? NAME_W : NAME_W - 3);   // continuation lines are indented 3
-        text.split(/\s+/).filter(Boolean).forEach(word => {
-          while (word.length > limit()) {                  // very long single word
-            push();
-            out.push(word.slice(0, limit()));
-            word = word.slice(limit());
-          }
-          if (!cur) cur = word;
-          else if ((cur + ' ' + word).length <= limit()) cur += ' ' + word;
-          else { push(); cur = word; }
-        });
-        push();
-        return out.map((l, idx) => (idx === 0 ? l : '   ' + l));
-      };
+      // Print the receipt as a picture drawn exactly like the on-screen receipt
+      // (58mm paper = 384 dots, 80mm paper = 576 dots).
+      const dots = printerWidth >= 48 ? 576 : 384;
+      const data = buildReceiptBytes(order, dots);
 
-      receiptText += cols('Order-Items', 'Price') + '\n';
-      receiptText += '-'.repeat(printerWidth) + '\n';
-      (order.items || []).forEach(i => {
-        const lines = wrapName(`${i.quantity}x ${i.name_snapshot}`);
-        const price = `${(parseFloat(i.price_snapshot) * i.quantity).toFixed(0)}`;
-        lines.forEach((l, idx) => {
-          receiptText += (idx === 0 ? cols(l, price) : l) + '\n';
-        });
-      });
-
-      receiptText += '-'.repeat(printerWidth) + '\n';
-      receiptText += cols('TOTAL:', `${parseFloat(order.final_total).toFixed(0)}`) + '\n';
-      receiptText += '\x1B\x61\x01'; // Center align
-      receiptText += 'Thank you! Visit again.\n\n\n';
-      
-      // Send chunks of 512 bytes (standard for BLE thermal printers)
-      const data = encoder.encode(receiptText);
-      const chunkSize = 512;
+      // Send in small chunks; wait for each one so the printer is not overrun.
+      const canWrite = characteristic.properties && characteristic.properties.write;
+      const chunkSize = 180;
       for (let i = 0; i < data.length; i += chunkSize) {
-        await characteristic.writeValue(data.slice(i, i + chunkSize));
+        const slice = data.slice(i, i + chunkSize);
+        if (canWrite) {
+          await characteristic.writeValue(slice);
+        } else {
+          await characteristic.writeValueWithoutResponse(slice);
+          await new Promise(r => setTimeout(r, 20));
+        }
       }
-      
+
+      await new Promise(r => setTimeout(r, 400)); // let the printer receive the last bytes
       showToast('Printed successfully!');
       device.gatt.disconnect();
     } catch (err) {
