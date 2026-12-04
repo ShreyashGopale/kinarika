@@ -1579,7 +1579,6 @@ export default function App() {
   const ReceiptModal = () => {
     if (!receiptOrder) return null;
     const items = receiptOrder.items || [];
-    const sub = parseFloat(receiptOrder.original_subtotal) || 0;
     const discP = parseFloat(receiptOrder.discount_percentage) || 0;
     const discA = parseFloat(receiptOrder.discount_amount) || 0;
     const total = parseFloat(receiptOrder.final_total) || 0;
@@ -1611,11 +1610,8 @@ export default function App() {
             </div>
           ))}
           <p style={{ borderBottom: '1px dashed var(--border-dark)', margin: '.5rem 0' }}></p>
-          <div className="flex justify-between"><span>Subtotal</span><span>₹{sub.toFixed(0)}</span></div>
           {discP > 0 && <div className="flex justify-between"><span>Discount ({discP}%)</span><span>-₹{discA.toFixed(0)}</span></div>}
-          <div className="flex justify-between fw-900" style={{ fontSize: '.95rem', marginTop: '.25rem' }}>
-            <span>TOTAL</span><span>₹{total.toFixed(0)}</span>
-          </div>
+          <div className="flex justify-between"><span>Total</span><span>₹{total.toFixed(0)}</span></div>
           <p className="text-center text-xs mt-1">Paid via {paymentMethod}</p>
           <p style={{ borderBottom: '1px dashed var(--border-dark)', margin: '.5rem 0' }}></p>
           <p className="text-center text-xs text-muted">Thank you! Visit again.</p>
