@@ -1,5 +1,7 @@
 import json
 import re
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
@@ -22,6 +24,9 @@ from .serializers import (
     OrderSerializer, CustomerSerializer, PaymentSerializer
 )
 from .whatsapp import send_whatsapp, get_verify_token
+
+# Bills are grouped by calendar day in Indian time (the server runs in UTC).
+IST = ZoneInfo('Asia/Kolkata')
 
 # Indian mobile numbers: exactly 10 digits, starting with 6-9.
 PHONE_RE = re.compile(r'^[6-9]\d{9}$')
@@ -576,19 +581,38 @@ def active_orders(request):
 def completed_orders(request):
     """Completed orders (bill history).
 
-    Without ``?q=`` returns today's bills. With ``?q=`` it searches ALL
-    completed bills by customer mobile number, dish name or order number.
+    ?q=<text>        search ALL completed bills by customer mobile number,
+                     dish name or order number
+    ?date=YYYY-MM-DD bills completed on that day (Indian time)
+    ?all=1           the latest bills across all dates
+    (nothing)        today's bills
     """
     q = (request.GET.get('q') or '').strip()
+    date_str = (request.GET.get('date') or '').strip()
+    show_all = request.GET.get('all') in ('1', 'true', 'True')
+
     if q:
         orders = Order.objects.filter(status='COMPLETED').filter(
             Q(customer__phone_number__icontains=q)
             | Q(items__name_snapshot__icontains=q)
             | Q(order_number__icontains=q)
         ).distinct()
+    elif show_all:
+        orders = Order.objects.filter(status='COMPLETED')
     else:
-        today = timezone.now().date()
-        orders = Order.objects.filter(status='COMPLETED', completed_at__date=today)
+        if date_str:
+            try:
+                day = datetime.strptime(date_str, '%Y-%m-%d').date()
+            except ValueError:
+                return Response({'error': 'date must be YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            day = timezone.now().astimezone(IST).date()
+        start = datetime.combine(day, time.min, tzinfo=IST)
+        orders = Order.objects.filter(
+            status='COMPLETED',
+            completed_at__gte=start,
+            completed_at__lt=start + timedelta(days=1),
+        )
     orders = (
         orders
         .select_related('customer', 'payment')

@@ -104,7 +104,10 @@ export default function App() {
   const [billingOrder, setBillingOrder] = useState(null);
   const [receiptOrder, setReceiptOrder] = useState(null);
   const [completedOrders, setCompletedOrders] = useState([]);
+  const localToday = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD in the device's time zone
   const [historyQ, setHistoryQ] = useState('');
+  const [historyDate, setHistoryDate] = useState(localToday);
+  const [historyAll, setHistoryAll] = useState(false);
   const debouncedHistoryQ = useDebounce(historyQ, 350);
   const historyReq = useRef(0);
   const printerRef = useRef(null); // Bluetooth printer chosen earlier in this session
@@ -308,13 +311,13 @@ export default function App() {
       window.removeEventListener('focus', sync);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [loggedIn, tab, debouncedHistoryQ]);
+  }, [loggedIn, tab, debouncedHistoryQ, historyDate, historyAll]);
 
   // ── Re-run the History search whenever the (debounced) query changes
   useEffect(() => {
     if (loggedIn && tab === 'history') loadHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedHistoryQ]);
+  }, [debouncedHistoryQ, historyDate, historyAll]);
 
   // ── Auto-lookup loyalty when the billing phone is complete ──
   // Keeps the FREETHALI coupon's available-points display live.
@@ -747,16 +750,18 @@ export default function App() {
   // ── History ────────────────────────────────────────────────
   const loadHistory = async () => {
     const q = (debouncedHistoryQ || '').trim();
-    if (!q) {
+    const isToday = !q && !historyAll && historyDate === localToday();
+    if (isToday) {
       const cached = cacheGet('completed_orders_today', 60 * 1000);
       if (cached && completedOrders.length === 0) setCompletedOrders(cached);
     }
+    const params = q ? { q } : historyAll ? { all: 1 } : { date: historyDate };
     const reqId = ++historyReq.current;
     try {
-      const res = await api.get('orders/completed/', q ? { params: { q } } : undefined);
-      if (reqId !== historyReq.current) return; // a newer search is in flight
+      const res = await api.get('orders/completed/', { params });
+      if (reqId !== historyReq.current) return; // a newer request is in flight
       setCompletedOrders(res.data);
-      if (!q) cacheSet('completed_orders_today', res.data);
+      if (isToday) cacheSet('completed_orders_today', res.data);
     } catch (err) { console.error(err); }
   };
 
@@ -1544,16 +1549,42 @@ export default function App() {
       if (order.customer?.phone_number) receiptText += `Customer: ${order.customer.phone_number}\n`;
       receiptText += '-'.repeat(printerWidth) + '\n';
       
-      (order.items || []).forEach(i => {
-        let line = `${i.quantity}x ${i.name_snapshot}`;
-        let price = `Rs${(parseFloat(i.price_snapshot) * i.quantity).toFixed(0)}`;
-        let spaces = printerWidth - (line.length + price.length);
-        if (spaces < 1) spaces = 1;
-        receiptText += line + ' '.repeat(spaces) + price + '\n';
-      });
-      
+      // Two columns: item name on the left (wrapped to a fixed width) and the
+      // price right-aligned on the same line.
+      const PRICE_W = 6;                                   // fits a 5-digit amount
+      const NAME_W = printerWidth - PRICE_W - 1;           // 1 space gap
+      const cols = (left, right) => left.padEnd(NAME_W).slice(0, NAME_W) + ' ' + right.padStart(PRICE_W);
+      const wrapName = (text) => {
+        const out = [];
+        let cur = '';
+        const push = () => { if (cur) { out.push(cur); cur = ''; } };
+        const limit = () => (out.length === 0 ? NAME_W : NAME_W - 3);   // continuation lines are indented 3
+        text.split(/\s+/).filter(Boolean).forEach(word => {
+          while (word.length > limit()) {                  // very long single word
+            push();
+            out.push(word.slice(0, limit()));
+            word = word.slice(limit());
+          }
+          if (!cur) cur = word;
+          else if ((cur + ' ' + word).length <= limit()) cur += ' ' + word;
+          else { push(); cur = word; }
+        });
+        push();
+        return out.map((l, idx) => (idx === 0 ? l : '   ' + l));
+      };
+
+      receiptText += cols('Order-Items', 'Price') + '\n';
       receiptText += '-'.repeat(printerWidth) + '\n';
-      receiptText += `TOTAL: Rs${parseFloat(order.final_total).toFixed(0)}\n`;
+      (order.items || []).forEach(i => {
+        const lines = wrapName(`${i.quantity}x ${i.name_snapshot}`);
+        const price = `${(parseFloat(i.price_snapshot) * i.quantity).toFixed(0)}`;
+        lines.forEach((l, idx) => {
+          receiptText += (idx === 0 ? cols(l, price) : l) + '\n';
+        });
+      });
+
+      receiptText += '-'.repeat(printerWidth) + '\n';
+      receiptText += cols('TOTAL:', `${parseFloat(order.final_total).toFixed(0)}`) + '\n';
       receiptText += '\x1B\x61\x01'; // Center align
       receiptText += 'Thank you! Visit again.\n\n\n';
       
@@ -1638,6 +1669,7 @@ export default function App() {
   // ════════════════════════════════════════════════════════
   //  HISTORY PAGE
   // ════════════════════════════════════════════════════════
+  const showCardDate = !!debouncedHistoryQ.trim() || historyAll;
   const HistoryPage = () => (
     <div className="page">
       <div className="page__header">
@@ -1646,8 +1678,31 @@ export default function App() {
           <button className="btn btn--icon" onClick={loadHistory}><RefreshCw size={16}/></button>
         </div>
         <p className="text-xs text-muted mt-1">
-          {debouncedHistoryQ.trim() ? 'Search results (all dates)' : "Today's completed orders"}
+          {debouncedHistoryQ.trim()
+            ? 'Search results (all dates)'
+            : historyAll
+              ? 'Latest completed orders (all dates)'
+              : historyDate === localToday()
+                ? "Today's completed orders"
+                : `Completed orders on ${new Date(historyDate + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`}
         </p>
+        {!debouncedHistoryQ.trim() && (
+          <div className="flex items-center gap-sm mt-1" style={{ flexWrap: 'wrap' }}>
+            <input
+              type="date"
+              className="input"
+              style={{ flex: 1, minWidth: '9rem' }}
+              value={historyDate}
+              max={localToday()}
+              disabled={historyAll}
+              onChange={e => e.target.value && setHistoryDate(e.target.value)}
+            />
+            <button className="btn btn--sm btn--outline"
+              onClick={() => { setHistoryAll(false); setHistoryDate(localToday()); }}>Today</button>
+            <button className={`btn btn--sm ${historyAll ? 'btn--primary' : 'btn--outline'}`}
+              onClick={() => setHistoryAll(v => !v)}>All dates</button>
+          </div>
+        )}
         <div className="search-wrap mt-1">
           <Search className="search-wrap__icon" size={17} />
           <input
@@ -1667,7 +1722,7 @@ export default function App() {
       <div className="page__scroll">
         <div className="flex-col gap-md">
           {completedOrders.length === 0 ? (
-            <div className="empty-state"><Clock size={40} style={{ opacity: .2, marginBottom: '.5rem' }}/><p>{debouncedHistoryQ.trim() ? 'No matching orders found' : 'No completed orders today'}</p></div>
+            <div className="empty-state"><Clock size={40} style={{ opacity: .2, marginBottom: '.5rem' }}/><p>{debouncedHistoryQ.trim() ? 'No matching orders found' : (historyAll || historyDate !== localToday()) ? 'No completed orders found' : 'No completed orders today'}</p></div>
           ) : (
             completedOrders.map(order => {
               const total = parseFloat(order.final_total) || 0;
@@ -1677,11 +1732,11 @@ export default function App() {
                     <div>
                       <span className="fw-700">{order.order_number}</span>
                       {order.table_name && <span className="text-xs text-muted" style={{ marginLeft: '.4rem' }}>· {order.table_name}</span>}
-                      {(order.customer?.phone_number || (debouncedHistoryQ.trim() && order.completed_at)) && (
+                      {(order.customer?.phone_number || (showCardDate && order.completed_at)) && (
                         <p className="text-xs text-muted">
                           {order.customer?.phone_number && <>📱 {order.customer.phone_number}</>}
-                          {order.customer?.phone_number && debouncedHistoryQ.trim() && order.completed_at && ' · '}
-                          {debouncedHistoryQ.trim() && order.completed_at && new Date(order.completed_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                          {order.customer?.phone_number && showCardDate && order.completed_at && ' · '}
+                          {showCardDate && order.completed_at && new Date(order.completed_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
                         </p>
                       )}
                     </div>
