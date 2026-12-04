@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { buildReceiptBytes } from './receiptImage';
+import { buildReceiptText, formatBillDate } from './receiptText';
 import { useDebounce } from './useDebounce';
 import api from './api';
 import {
@@ -1539,10 +1539,9 @@ export default function App() {
       const service = await server.getPrimaryService('000018f0-0000-1000-8000-00805f9b34fb');
       const characteristic = await service.getCharacteristic('00002af1-0000-1000-8000-00805f9b34fb');
       
-      // Print the receipt as a picture drawn exactly like the on-screen receipt
-      // (58mm paper = 384 dots, 80mm paper = 576 dots).
-      const dots = printerWidth >= 48 ? 576 : 384;
-      const data = buildReceiptBytes(order, dots);
+      // Receipt text in the printer's own (dark, crisp) font, laid out like the
+      // on-screen receipt. printerWidth = characters per line (32 = 58mm, 48 = 80mm).
+      const data = new TextEncoder().encode(buildReceiptText(order, printerWidth));
 
       // Send in small pieces and wait for each one. A single Bluetooth write can
       // carry only (MTU - 3) bytes (244 on many printers, as little as 20 on
@@ -1599,7 +1598,8 @@ export default function App() {
             <p className="text-xs text-muted">Veg & Non-Veg</p>
             <p className="text-xs text-muted">Geet Ganga Apt., Shaniwar Peth, Pune 30</p>
             <p style={{ borderBottom: '1px dashed var(--border-dark)', margin: '.5rem 0' }}></p>
-            <p className="fw-700">{receiptOrder.order_number} · {receiptOrder.order_type}</p>
+            <p className="fw-700">{receiptOrder.order_number}</p>
+            <p className="text-xs">{formatBillDate(receiptOrder)}</p>
             {receiptOrder.table_name && <p className="text-xs">{receiptOrder.table_name}</p>}
             {receiptOrder.customer?.phone_number && <p className="text-xs">Customer: {receiptOrder.customer.phone_number}</p>}
             <p style={{ borderBottom: '1px dashed var(--border-dark)', margin: '.5rem 0' }}></p>
