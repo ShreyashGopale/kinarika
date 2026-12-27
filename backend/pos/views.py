@@ -362,47 +362,43 @@ def create_order(request):
         next_id = (last.id + 1) if last else 1
         order_number = f"ORD-{next_id:05d}"
 
+        # Work out the items + subtotal first so the order is saved only once
+        items_data = request.data.get('items', [])
+        item_ids = [entry['menu_item_id'] for entry in items_data if 'menu_item_id' in entry]
+        menu_items_map = MenuItem.objects.in_bulk(item_ids) if item_ids else {}
+        line_items = []
+        subtotal = Decimal('0.00')
+        for entry in items_data:
+            m_item = menu_items_map.get(entry.get('menu_item_id'))
+            if m_item:
+                qty = int(entry.get('quantity', 1))
+                subtotal += m_item.price * qty
+                line_items.append((m_item, qty))
+
+        customer = None
+        phone = request.data.get('phone_number')
+        if phone:
+            customer, _ = Customer.objects.get_or_create(phone_number=phone)
+
         order = Order.objects.create(
             order_number=order_number,
             order_type=order_type,
             table_name=table_name,
+            customer=customer,
+            original_subtotal=subtotal,
         )
 
-        # Optionally link a customer phone
-        phone = request.data.get('phone_number')
-        if phone:
-            customer, _ = Customer.objects.get_or_create(phone_number=phone)
-            order.customer = customer
-            order.save(update_fields=['customer'])
-
-        # Atomic bulk item creation if items are provided
-        items_data = request.data.get('items', [])
-        if items_data:
-            item_ids = [entry['menu_item_id'] for entry in items_data if 'menu_item_id' in entry]
-            menu_items_map = MenuItem.objects.in_bulk(item_ids)
-            order_items_to_create = []
-            subtotal = Decimal('0.00')
-
-            for entry in items_data:
-                mid = entry.get('menu_item_id')
-                m_item = menu_items_map.get(mid)
-                if m_item:
-                    qty = int(entry.get('quantity', 1))
-                    price = m_item.price
-                    subtotal += price * qty
-                    order_items_to_create.append(OrderItem(
-                        order=order,
-                        menu_item=m_item,
-                        name_snapshot=m_item.name,
-                        price_snapshot=price,
-                        quantity=qty,
-                    ))
-
-            if order_items_to_create:
-                OrderItem.objects.bulk_create(order_items_to_create)
-
-            order.original_subtotal = subtotal
-            order.save(update_fields=['original_subtotal'])
+        if line_items:
+            OrderItem.objects.bulk_create([
+                OrderItem(
+                    order=order,
+                    menu_item=m_item,
+                    name_snapshot=m_item.name,
+                    price_snapshot=m_item.price,
+                    quantity=qty,
+                )
+                for m_item, qty in line_items
+            ])
 
     # Return serialized order with prefetch
     order = (

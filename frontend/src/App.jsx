@@ -92,6 +92,9 @@ export default function App() {
 
   // --- cart (local before sending to server) ---
   const [cart, setCart] = useState([]);
+  const cartRef = useRef([]);
+  cartRef.current = cart;
+  const [placing, setPlacing] = useState(false);
 
   // --- ordering context ---
   // When ordering for a table: { type:'dine-in', tableName:'Table 1' }
@@ -236,12 +239,8 @@ export default function App() {
     // hydrate from session cache for instant UI, then revalidate
     const cachedCats = cacheGet('categories', 30 * 60 * 1000);
     const cachedMenu = cacheGet('menu_items', 30 * 60 * 1000);
-    const cachedTables = cacheGet('tables', 60 * 1000);
-    const cachedOrders = cacheGet('active_orders', 30 * 1000);
     if (cachedCats) setCategories(cachedCats);
     if (cachedMenu) setMenuItems(cachedMenu);
-    if (cachedTables) setTables(cachedTables);
-    if (cachedOrders) setActiveOrders(cachedOrders);
 
     let cancelled = false;
     api.get('auth/session/').then(() => {
@@ -283,6 +282,26 @@ export default function App() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, [showToast]);
+
+  // ── New version check: when a new deploy is live, load it ─
+  useEffect(() => {
+    let stop = false;
+    const check = async () => {
+      try {
+        const r = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!r.ok) return;
+        const { id } = await r.json();
+        if (stop || !id || id === __BUILD_ID__) return;
+        if (cartRef.current.length === 0) window.location.reload();
+        else showToast('New version available — finish this order, then refresh');
+      } catch {}
+    };
+    const onVis = () => { if (document.visibilityState === 'visible') check(); };
+    check();
+    const t = setInterval(check, 60 * 1000);
+    document.addEventListener('visibilitychange', onVis);
+    return () => { stop = true; clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
+  }, []);
 
   // ── Multi-device sync: keep data fresh across devices ─────
   useEffect(() => {
@@ -633,34 +652,45 @@ export default function App() {
 
   // ── Place order (send cart → backend) ─────────────────────
   const placeOrder = async () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || placing) return;
+    setPlacing(true);                       // stops double taps creating duplicate orders
     try {
-      let orderId;
+      const payload = cart.map(c => ({ menu_item_id: c.id, quantity: c.qty }));
+      let saved;
 
       if (orderContext?.activeOrderId) {
-        // Table already has an active order → append items
-        orderId = orderContext.activeOrderId;
+        // Table already has an active order → append items (1 request)
+        const res = await api.post(`orders/${orderContext.activeOrderId}/items/`, { items: payload });
+        saved = res.data;
       } else {
-        // Create a brand-new order
+        // Brand-new order with its items in a single request
         const res = await api.post('orders/', {
           order_type: orderContext?.type || 'token',
           table_name: orderContext?.type === 'dine-in' ? orderContext.tableName : null,
+          items: payload,
         });
-        orderId = res.data.id;
+        saved = res.data;
       }
 
-      // Send cart items
-      const payload = cart.map(c => ({ menu_item_id: c.id, quantity: c.qty }));
-      await api.post(`orders/${orderId}/items/`, { items: payload });
-
+      // show the saved order right away instead of waiting for more fetches
+      setActiveOrders(list => {
+        const next = list.some(o => o.id === saved.id)
+          ? list.map(o => (o.id === saved.id ? saved : o))
+          : [saved, ...list];
+        cacheSet('active_orders', next);
+        return next;
+      });
       setCart([]);
       setOrderContext(null);
       setTab('orders');
       showToast('Order placed!');
-      await Promise.all([refreshOrders(), refreshTables()]);
+      refreshTables();                      // background – table colour only
+      refreshOrders();
     } catch (err) {
       console.error(err);
       alert(getApiError(err, 'Failed to place order'));
+    } finally {
+      setPlacing(false);
     }
   };
 
@@ -1198,8 +1228,8 @@ export default function App() {
             <span className="text-sm text-muted fw-700">{cartCount} items</span>
             <span className="fw-900" style={{ fontSize: '1.3rem', color: 'var(--primary)' }}>₹{cartTotal}</span>
           </div>
-          <button className="btn btn--primary btn--full" style={{ padding: '.85rem', fontSize: '.95rem' }} onClick={placeOrder}>
-            Place Order <Check size={18}/>
+          <button className="btn btn--primary btn--full" style={{ padding: '.85rem', fontSize: '.95rem' }} onClick={placeOrder} disabled={placing}>
+            {placing ? 'Placing…' : <>Place Order <Check size={18}/></>}
           </button>
         </div>
       )}
